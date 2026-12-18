@@ -1,0 +1,11 @@
+bin/
+obj/
+artifacts/
+*.trace
+*.puckreplay
+*.dll
+*.pdb
+*.zip
+*.log
+.vs/
+*.user

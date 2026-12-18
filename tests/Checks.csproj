@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <Import Project="../PuckReferences.props" />
+  <ItemGroup>
+    <ProjectReference Include="../PuckNetBoost.csproj" />
+    <AssemblyMetadata Include="GameManaged" Value="$(GameManaged)" />
+    <AssemblyMetadata Include="PuckManaged" Value="$(PuckManaged)" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,112 @@
+// Compiled in memory by CheckHooks.ps1 to exercise the emitted method directly.
+using System;
+using System.Diagnostics;
+using System.Reflection;
+using System.IO;
+using System.Collections.Generic;
+using UnityEngine;
+using Data = SynchronizedObjectData;
+
+public static class MaskBench
+{
+    private delegate ushort Mask(ref Data a, Data b, bool precise);
+    private static uint sink;
+
+    private static double Time(Mask fn, Data[] states, int rounds)
+    {
+        uint sum = 0;
+        var clock = Stopwatch.StartNew();
+        for (int r = 0; r < rounds; r++)
+            for (int i = 0; i < states.Length; i += 2)
+                sum += fn(ref states[i],states[i+1],(i&2)!=0);
+        clock.Stop();
+        sink = sum;
+        return clock.Elapsed.TotalMilliseconds * 1000000.0 / (states.Length/2*rounds);
+    }
+
+    static Vector3 ReadVector(BinaryReader r) { return new Vector3(r.ReadSingle(),r.ReadSingle(),r.ReadSingle()); }
+    static Quaternion ReadRotation(BinaryReader r) { return new Quaternion(r.ReadSingle(),r.ReadSingle(),r.ReadSingle(),r.ReadSingle()); }
+
+    static void Replays(string dir, Mask stock, Mask patched)
+    {
+        int total=0, files=0;
+        var sample=new List<Data>();
+        foreach(string file in Directory.GetFiles(dir,"*.puckreplay.trace"))
+        using(var r=new BinaryReader(File.OpenRead(file)))
+        {
+            if (r.ReadInt32()!=30) throw new Exception("Expected 30 Hz");
+            files++;
+            var last=new Data[65536];
+            var seen=new int[65536];
+            while (r.BaseStream.Position<r.BaseStream.Length)
+            {
+                int tick=r.ReadInt32(), count=r.ReadInt32();
+                for(int j=0;j<count;j++)
+                {
+                    ushort id=r.ReadUInt16();
+                    var a=new Data(id,ReadVector(r),ReadRotation(r),ReadVector(r),ReadVector(r));
+                    if (seen[id]==tick && last[id].NetworkObjectId==id && id!=0)
+                    {
+                        var b=last[id];
+                        if(stock(ref a,b,true)!=patched(ref a,b,true) || stock(ref a,b,false)!=patched(ref a,b,false))
+                            throw new Exception("Replay mask mismatch at "+tick);
+                        if(total++ % 31==0) { sample.Add(a); sample.Add(b); }
+                    }
+                    last[id]=a;
+                    seen[id]=tick+1;
+                }
+            }
+        }
+        if(total==0) throw new Exception("No replay pairs");
+        Console.WriteLine("PASS {0} files, {1} consecutive pairs, both rotation modes, {2} pairs sampled for timing",files,total,sample.Count/2);
+        Compare(stock,patched,sample.ToArray(),Math.Max(1,1048576/sample.Count),"replay motion");
+    }
+
+    public static void Run(MethodInfo original, MethodInfo generated, string dir)
+    {
+        var stock = (Mask)original.CreateDelegate(typeof(Mask));
+        var patched = (Mask)generated.CreateDelegate(typeof(Mask));
+        var rng = new System.Random(1572);
+        var data = new Data[16384];
+        for (int i=0;i<data.Length;i+=2)
+        {
+            var a = new Data { X=(short)rng.Next(-32768,32768), Y=(short)rng.Next(-32768,32768),
+                Z=(short)rng.Next(-32768,32768), Vx=(short)rng.Next(-32768,32768), Vy=(short)rng.Next(-32768,32768),
+                Vz=(short)rng.Next(-32768,32768), Ax=(short)rng.Next(-32768,32768), Ay=(short)rng.Next(-32768,32768),
+                Az=(short)rng.Next(-32768,32768), Rw=32767 };
+            var b=a;
+            if (i%6!=0)
+            {
+                b.X+=(short)rng.Next(-8,9); b.Y+=(short)rng.Next(-4,5); b.Z+=(short)rng.Next(-5,6);
+                b.Vx+=(short)rng.Next(-25,26); b.Vy+=(short)rng.Next(-25,26); b.Vz+=(short)rng.Next(-25,26);
+                b.Ax+=(short)rng.Next(-55,56); b.Ay+=(short)rng.Next(-55,56); b.Az+=(short)rng.Next(-55,56);
+            }
+            if (i%14==0) b.TickRateDivisor=3;
+            for (int mode=0;mode<2;mode++)
+            {
+                var test=b;
+                if (i%4==0) { test.Rx=4000; test.CompressedRotation=123456; }
+                if (stock(ref a,test,mode==1) != patched(ref a,test,mode==1))
+                    throw new Exception("Emitted mask mismatch at "+i);
+            }
+            data[i]=a; data[i+1]=b;
+        }
+        Compare(stock,patched,data,64,"16384 emitted masks, unchanged rotation");
+        if(!string.IsNullOrWhiteSpace(dir)) Replays(dir,stock,patched);
+    }
+
+    private static void Compare(Mask stock,Mask patched,Data[] data,int rounds,string label)
+    {
+        Time(stock,data,2); Time(patched,data,2);
+        double[] normal=new double[7], fast=new double[7];
+        for(int i=0;i<normal.Length;i++)
+        {
+            if(i%2==0) normal[i]=Time(stock,data,rounds);
+            fast[i]=Time(patched,data,rounds);
+            if(i%2==1) normal[i]=Time(stock,data,rounds);
+        }
+        Array.Sort(normal); Array.Sort(fast);
+        Console.WriteLine("PASS "+label+" bench, median ns/call stock={0:F2} patched={1:F2} reduction={2:F1}% checksum={3}",
+            normal[3], fast[3], 100*(1-fast[3]/normal[3]), sink);
+    }
+}
